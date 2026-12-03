@@ -8,6 +8,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace ws::core::error {
 
@@ -16,9 +17,10 @@ concept ErrorCode = std::is_scoped_enum_v<Code>;
 
 template <ErrorCode Code>
 struct Error {
-  Code code;
+  Code code{};
   std::optional<std::string> message = std::nullopt;
   std::optional<std::string> source = std::nullopt;
+  std::vector<std::string> context{};
 
   [[nodiscard]] constexpr bool operator==(const Error&) const = default;
 };
@@ -134,11 +136,13 @@ concept OptionalSourceLike =
 template <ErrorCode Code, OptionalStringLike Message = const std::nullopt_t&,
           OptionalSourceLike Source = const std::nullopt_t&>
 [[nodiscard]] constexpr Error<Code> make_error(Code code, Message&& message = std::nullopt,
-                                               Source&& source = std::nullopt) {
+                                               Source&& source = std::nullopt,
+                                               std::vector<std::string> context = {}) {
   return Error<Code>{
       code,
       detail::to_optional_string(std::forward<Message>(message)),
       detail::to_optional_string(std::forward<Source>(source)),
+      std::move(context),
   };
 }
 
@@ -153,6 +157,40 @@ template <ErrorCode Code, OptionalStringLike Message = const std::nullopt_t&>
   };
 }
 
+template <ErrorCode Code, OptionalStringLike Message>
+[[nodiscard]] constexpr Error<Code> make_error_at(
+    Code code, Message&& message, std::vector<std::string> context,
+    std::source_location location = std::source_location::current()) {
+  return Error<Code>{
+      code,
+      detail::to_optional_string(std::forward<Message>(message)),
+      format_source_location(location),
+      std::move(context),
+  };
+}
+
+template <ErrorCode Code>
+constexpr void append_context(Error<Code>& error, std::string entry) {
+  if (!entry.empty()) {
+    error.context.push_back(std::move(entry));
+  }
+}
+
+template <ErrorCode Code>
+[[nodiscard]] constexpr Error<Code> with_context(Error<Code> error, std::string entry) {
+  append_context(error, std::move(entry));
+  return error;
+}
+
+template <ErrorCode Code>
+[[nodiscard]] constexpr Error<Code> with_context(Error<Code> error,
+                                                 std::vector<std::string> entries) {
+  for (auto& entry : entries) {
+    append_context(error, std::move(entry));
+  }
+  return error;
+}
+
 template <ErrorCode Code>
 [[nodiscard]] constexpr std::unexpected<Error<Code>> unexpected_error(Error<Code> error) noexcept(
     std::is_nothrow_move_constructible_v<Error<Code>>) {
@@ -162,9 +200,10 @@ template <ErrorCode Code>
 template <ErrorCode Code, OptionalStringLike Message = const std::nullopt_t&,
           OptionalSourceLike Source = const std::nullopt_t&>
 [[nodiscard]] constexpr std::unexpected<Error<Code>> unexpected_error(
-    Code code, Message&& message = std::nullopt, Source&& source = std::nullopt) {
-  return std::unexpected<Error<Code>>(
-      make_error(code, std::forward<Message>(message), std::forward<Source>(source)));
+    Code code, Message&& message = std::nullopt, Source&& source = std::nullopt,
+    std::vector<std::string> context = {}) {
+  return std::unexpected<Error<Code>>(make_error(code, std::forward<Message>(message),
+                                                 std::forward<Source>(source), std::move(context)));
 }
 
 template <ErrorCode Code, OptionalStringLike Message = const std::nullopt_t&>
@@ -173,6 +212,14 @@ template <ErrorCode Code, OptionalStringLike Message = const std::nullopt_t&>
     std::source_location location = std::source_location::current()) {
   return std::unexpected<Error<Code>>(
       make_error_at(code, std::forward<Message>(message), location));
+}
+
+template <ErrorCode Code, OptionalStringLike Message>
+[[nodiscard]] constexpr std::unexpected<Error<Code>> unexpected_error_at(
+    Code code, Message&& message, std::vector<std::string> context,
+    std::source_location location = std::source_location::current()) {
+  return std::unexpected<Error<Code>>(
+      make_error_at(code, std::forward<Message>(message), std::move(context), location));
 }
 
 template <typename Fn, typename Code>
@@ -199,6 +246,22 @@ template <ErrorCode Code, typename CodeToString>
     formatted.append(*error.source);
     formatted.push_back(']');
   }
+  bool has_context = false;
+  for (const auto& entry : error.context) {
+    if (entry.empty()) {
+      continue;
+    }
+    if (!has_context) {
+      if (!formatted.empty()) {
+        formatted.append(" | ");
+      }
+      formatted.append("context: ");
+      has_context = true;
+    } else {
+      formatted.append("; ");
+    }
+    formatted.append(entry);
+  }
   return formatted;
 }
 
@@ -206,6 +269,7 @@ template <ErrorCode Code, typename CodeToString>
 
 namespace ws {
 
+using core::error::append_context;
 using core::error::CodeFormatter;
 using core::error::Error;
 using core::error::ErrorCode;
@@ -218,6 +282,7 @@ using core::error::OptionalStringLike;
 using core::error::Result;
 using core::error::unexpected_error;
 using core::error::unexpected_error_at;
+using core::error::with_context;
 
 }  // namespace ws
 
